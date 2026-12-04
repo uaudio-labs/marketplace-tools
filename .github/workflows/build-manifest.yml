@@ -1,0 +1,73 @@
+# Called by a marketplace repo's "Build manifest" workflow.
+#
+# Rebuilds manifest.json, which LUNA reads, from add_ons/ whenever the caller's main
+# changes, and checks add_ons/ and marketplace.config.json in every pull request (so the
+# check can be required on main). Edit add_ons/, never manifest.json. This repo's own
+# tests run in its ci.yml, not here.
+#
+# The caller's repo is checked out at the workspace root; this repo's scripts at
+# tools-ref, in .marketplace-tools/.
+name: Build manifest
+
+on:
+  workflow_call:
+    inputs:
+      tools-ref:
+        description: The marketplace-tools branch, tag or SHA whose scripts to run
+        type: string
+        required: true
+
+concurrency:
+  group: build-manifest-${{ github.ref }}
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: uaudio-labs/marketplace-tools
+          ref: ${{ inputs.tools-ref }}
+          path: .marketplace-tools
+          persist-credentials: false
+      - run: python3 -I .marketplace-tools/scripts/build_manifest.py --check add_ons --config marketplace.config.json
+
+  build:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read   # only to check out marketplace-tools; the push uses the App's token
+    steps:
+      # main only takes direct pushes from the org's GitHub App, ua-marketplace-publisher,
+      # so check out (and push) with its token.
+      - name: Get a token for ua-marketplace-publisher
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.PUBLISHER_APP_ID }}
+          private-key: ${{ secrets.PUBLISHER_APP_KEY }}
+          permission-contents: write
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+      - uses: actions/checkout@v4
+        with:
+          repository: uaudio-labs/marketplace-tools
+          ref: ${{ inputs.tools-ref }}
+          path: .marketplace-tools
+          persist-credentials: false
+      - run: python3 -I .marketplace-tools/scripts/build_manifest.py add_ons manifest.json
+      - name: Commit manifest.json if it changed
+        run: |
+          if git diff --quiet -- manifest.json; then
+              echo "manifest.json is up to date"
+              exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Build manifest.json from add_ons/" -- manifest.json
+          git push origin HEAD:main
