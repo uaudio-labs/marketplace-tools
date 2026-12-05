@@ -1,0 +1,45 @@
+# Runs this repo's tests on every pull request and push to main (so the check can be
+# required on main), and checks both marketplace repos' add_ons/ and
+# marketplace.config.json against the scripts here, so a change that would break either
+# one is caught before it is tagged.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the scripts
+        run: python3 -I -m unittest discover -s tests
+
+  registries:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [uaudio-labs/marketplace-stage, uaudio-labs/marketplace]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tools
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          path: registry
+          persist-credentials: false
+      - name: Check ${{ matrix.repo }}
+        working-directory: registry
+        run: |
+          # Before the repo moves to marketplace-tools it has no config yet.
+          config=()
+          [[ -f marketplace.config.json ]] && config=(--config marketplace.config.json)
+          python3 -I ../tools/scripts/build_manifest.py --check add_ons "${config[@]}"

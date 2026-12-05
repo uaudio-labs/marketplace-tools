@@ -1,0 +1,110 @@
+# Called by a marketplace repo's "Submit Add On" workflow on its issues events.
+#
+# Checks an Add On submitted with the "Submit Add On" issue form and, when it passes,
+# pushes submit/<owner>-<repo> adding add_ons/<owner>.<repo>.json and comments a link
+# that opens its pull request for a maintainer (the uaudio-labs org does not let
+# workflows create pull requests). Merging it lists the Add On (build-manifest.yml)
+# and closes the issue.
+#
+# The publish job then opens the pull request itself with a short-lived token from the
+# org's GitHub App, ua-marketplace-publisher (the caller's secrets PUBLISHER_APP_ID and
+# PUBLISHER_APP_KEY, passed with `secrets: inherit`), in scripts/open_pull_request.sh.
+# It never merges. Only the publish job sees the App's key.
+#
+# The issue is untrusted input: the workflow runs only the caller's main branch, reads
+# the issue from the event file (never through ${{ }} in a script), and the checker
+# downloads and parses the release without running anything in it.
+#
+# The caller's repo is checked out at the workspace root (add_ons/, marketplace.config.json);
+# this repo's scripts at tools-ref, in .marketplace-tools/.
+name: Submit Add On
+
+on:
+  workflow_call:
+    inputs:
+      tools-ref:
+        description: The marketplace-tools branch, tag or SHA whose scripts to run
+        type: string
+        required: true
+
+concurrency:
+  group: submit-add-on-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  submit:
+    if: github.event.issue.state == 'open' && contains(github.event.issue.labels.*.name, 'add-on-submission')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+      issues: write
+    outputs:
+      branch: ${{ steps.push.outputs.branch }}
+      title: ${{ steps.push.outputs.title }}
+      body: ${{ steps.push.outputs.body }}
+      review: ${{ steps.push.outputs.review }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/checkout@v4
+        with:
+          repository: uaudio-labs/marketplace-tools
+          ref: ${{ inputs.tools-ref }}
+          path: .marketplace-tools
+          persist-credentials: false
+
+      - name: Check the submission
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I .marketplace-tools/scripts/check_add_on.py --event "$GITHUB_EVENT_PATH" \
+              --registry add_ons --config marketplace.config.json --json "$RUNNER_TEMP/result.json"
+
+      - name: Push the branch, or say what is wrong
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+          RESULT: ${{ runner.temp }}/result.json
+        run: bash .marketplace-tools/scripts/push_submission.sh
+
+  publish:
+    needs: submit
+    if: needs.submit.outputs.branch != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read   # only to check out marketplace-tools
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: uaudio-labs/marketplace-tools
+          ref: ${{ inputs.tools-ref }}
+          path: .marketplace-tools
+          persist-credentials: false
+
+      - name: Get a token for ua-marketplace-publisher
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.PUBLISHER_APP_ID }}
+          private-key: ${{ secrets.PUBLISHER_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
+      - name: Open the pull request for a maintainer
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          BRANCH: ${{ needs.submit.outputs.branch }}
+          TITLE: ${{ needs.submit.outputs.title }}
+          BODY: ${{ needs.submit.outputs.body }}
+          REVIEW: ${{ needs.submit.outputs.review }}
+        run: bash .marketplace-tools/scripts/open_pull_request.sh
