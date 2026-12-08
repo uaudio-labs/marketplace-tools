@@ -122,10 +122,13 @@ stage's `main`, then put them back.
   once it reaches `main`, and comments a link that opens the pull request, already filled in.
   `scripts/open_pull_request.sh` then opens the pull request as the org's GitHub App,
   ua-marketplace-publisher (the `uaudio-labs` organization does not let GitHub Actions'
-  own token create pull requests). Editing the issue checks it again and updates the
+  own token create pull requests), and merges it once the Universe package scan's commit
+  status `universe/package-scan` (from ua-universe-marketplace) is `success` on its exact
+  commit and every other check has passed. Editing the issue checks it again and updates the
   same branch (and its pull request, once open).
-- To accept a submission, review the Add On, read the Universe package scan's comment on the
-  pull request, and merge. To decline, close the issue with a comment and delete its
+- A submission the scan wants a person for ("Needs a look"), whose scan doesn't finish, or
+  whose checks fail stays open, and the issue says why. To accept it, review the Add On and
+  the scan's findings, and merge. To decline, close the issue with a comment and delete its
   `submit/` branch.
 - A submission the content checks flagged opens as a draft labelled `needs-review`, and the
   issue's comment lists what was found (profanity is masked). To approve it, review the Add
