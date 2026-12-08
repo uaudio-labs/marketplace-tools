@@ -8,8 +8,10 @@
 #
 # The publish job then opens the pull request itself with a short-lived token from the
 # org's GitHub App, ua-marketplace-publisher (the caller's secrets PUBLISHER_APP_ID and
-# PUBLISHER_APP_KEY, passed with `secrets: inherit`), in scripts/open_pull_request.sh.
-# It never merges. Only the publish job sees the App's key.
+# PUBLISHER_APP_KEY, passed with `secrets: inherit`), in scripts/open_pull_request.sh,
+# and merges it only once the Universe package scan (status universe/package-scan) and
+# every other check have passed its exact commit; otherwise it leaves it for a
+# maintainer. Only the publish job sees the App's key.
 #
 # The issue is untrusted input: the workflow runs only the caller's main branch, reads
 # the issue from the event file (never through ${{ }} in a script), and the checker
@@ -98,7 +100,7 @@ jobs:
           permission-pull-requests: write
           permission-issues: write
 
-      - name: Open the pull request for a maintainer
+      - name: Open the pull request, and merge it once the package scan and checks pass
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}

@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Opens the pull request for a submission push_submission.sh pushed (submit-add-on.yml's
-# publish job), as the org's GitHub App, ua-marketplace-publisher. It never merges: the
-# Universe package scan reports on the pull request as a comment, not a check, so a
-# maintainer reads it and merges by hand. A submission the content checks flagged opens as
-# a draft labelled needs-review instead, and the branch stays held while an open or
-# declined pull request from it has the label, even if a later edit of the issue comes
+# publish job), as the org's GitHub App, ua-marketplace-publisher, and merges it only once
+# the Universe package scan has passed the exact commit it merges (status
+# universe/package-scan from ua-universe-marketplace: success) and every other check has
+# passed. The App may bypass protect-main, which requires that status, so this script is
+# what holds it to the scan. A scan that wants a person ("Needs a look") or that doesn't
+# finish leaves the pull request for a maintainer. A submission the content checks flagged
+# opens as a draft labelled needs-review instead, and the branch stays held while an open
+# or declined pull request from it has the label, even if a later edit of the issue comes
 # back clean.
 #
 # Needs: GH_TOKEN (the App's token), GH_REPO, ISSUE (the issue number), and BRANCH, TITLE,
@@ -40,4 +43,36 @@ if [[ "$hold" == "true" ]]; then
         --description "Flagged by the content checks; a maintainer merges it by hand"
     gh api -X POST "repos/$GH_REPO/issues/$pr/labels" -f 'labels[]=needs-review' >/dev/null
     gh issue comment "$ISSUE" --body "#$pr is waiting for a maintainer's review before it is listed."
+    exit 0
 fi
+
+sha="$(gh pr view "$pr" --json headRefOid --jq .headRefOid)"
+held() {
+    gh issue comment "$ISSUE" --body "#$pr is waiting for a maintainer's review before it is listed: $1"
+    exit 0
+}
+
+# The scan's latest status on this commit, from the scanner itself. It is
+# pending while it scans and stays pending ("Needs a look") when it wants a
+# person, so anything but success after it has finished holds the pull request.
+scan=""
+for _ in $(seq 1 60); do
+    scan="$(gh api "repos/$GH_REPO/commits/$sha/statuses?per_page=100" --jq \
+        '[.[] | select(.context == "universe/package-scan" and .creator.login == "ua-universe-marketplace[bot]")][0] // {} | "\(.state // "")\t\(.description // "")"')"
+    state="${scan%%$'\t'*}"
+    [[ -n "$state" && ! ( "$state" == "pending" && "${scan#*$'\t'}" == Scanning* ) ]] && break
+    sleep 15
+done
+echo "Package scan: $scan"
+[[ "${scan%%$'\t'*}" == "success" ]] || held "the package scan didn't pass it (${scan#*$'\t'})."
+
+if ! gh pr checks "$pr" --watch --interval 15; then
+    held "the checks on it failed."
+fi
+
+# A maintainer may have held it, or pushed to it, while it waited.
+if [[ "$(gh pr view "$pr" --json labels,isDraft --jq '.isDraft or any(.labels[]; .name == "needs-review")')" != "false" ]]; then
+    echo "#$pr is held for review"
+    exit 0
+fi
+gh pr merge "$pr" --merge --match-head-commit "$sha"
